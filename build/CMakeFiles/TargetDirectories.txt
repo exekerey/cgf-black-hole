@@ -1,0 +1,3 @@
+D:/University/Computer Graphics Fundamentals/OpenGL/build/CMakeFiles/OpenGLApp.dir
+D:/University/Computer Graphics Fundamentals/OpenGL/build/CMakeFiles/edit_cache.dir
+D:/University/Computer Graphics Fundamentals/OpenGL/build/CMakeFiles/rebuild_cache.dir
