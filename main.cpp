@@ -78,9 +78,27 @@ void main(){
 }
 )";
 
+GLuint makeShader(GLenum type, const char* src) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &src, nullptr);
+    glCompileShader(shader);
+    return shader;
+}
 
-GLuint makeShader(GLenum t,const char*src){GLuint s=glCreateShader(t);glShaderSource(s,1,&src,nullptr);glCompileShader(s);return s;}
-GLuint makeProg(const char*v,const char*f){GLuint p=glCreateProgram();GLuint vs=makeShader(GL_VERTEX_SHADER,v);GLuint fs=makeShader(GL_FRAGMENT_SHADER,f);glAttachShader(p,vs);glAttachShader(p,fs);glLinkProgram(p);glDeleteShader(vs);glDeleteShader(fs);return p;}
+GLuint makeProg(const char* vertexSrc, const char* fragSrc) {
+    GLuint program = glCreateProgram();
+    GLuint vs = makeShader(GL_VERTEX_SHADER, vertexSrc);
+    GLuint fs = makeShader(GL_FRAGMENT_SHADER, fragSrc);
+
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glLinkProgram(program);
+
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+
+    return program;
+}
 
 void makeSphere(int stacks,int slices,std::vector<float>&v,std::vector<unsigned int>&ind){
     for(int i=0;i<=stacks;i++){
@@ -226,7 +244,7 @@ int main(){
 
         // disk (horizontal)
         glUseProgram(diskProg);
-        mat4 modelD=rotate(mat4(1.0f),radians(0.0f),vec3(1,0,0)); // flat on XZ
+        mat4 modelD=rotate(mat4(1.0f),radians(0.0f),vec3(1,0,0));
         modelD=rotate(modelD,t*0.2f,vec3(0,1,0));                 // slow spin
         mat4 mvpD=vp*modelD;
         glUniformMatrix4fv(glGetUniformLocation(diskProg,"mvp"),1,GL_FALSE,value_ptr(mvpD));
