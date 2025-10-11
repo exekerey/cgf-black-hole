@@ -1,8 +1,0 @@
-[
-{
-  "directory": "D:/University/Computer Graphics Fundamentals/OpenGL/build",
-  "command": "C:\\msys64\\mingw64\\bin\\g++.exe -g -std=gnu++17 -o CMakeFiles\\OpenGLApp.dir\\src\\main.cpp.obj -c \"D:\\University\\Computer Graphics Fundamentals\\OpenGL\\src\\main.cpp\"",
-  "file": "D:\\University\\Computer Graphics Fundamentals\\OpenGL\\src\\main.cpp",
-  "output": "CMakeFiles\\OpenGLApp.dir\\src\\main.cpp.obj"
-}
-]

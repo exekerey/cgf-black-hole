@@ -1,9 +1,15 @@
 # Name of your executable (from add_executable in CMakeLists.txt)
-TARGET = OpenGLApp
+TARGET = main
+BUILD_DIR = build
 
-all:
-	cmake -S . -B build
-	cmake --build build
+all: clean build run
 
-run: all
-	./build/$(TARGET)
+build:
+	@mkdir -p $(BUILD_DIR)
+	@cd $(BUILD_DIR) && cmake .. && make
+
+clean:
+	@rm -rf $(BUILD_DIR)
+
+run: 
+	@./$(BUILD_DIR)/$(TARGET) &
