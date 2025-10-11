@@ -41,25 +41,43 @@ void main(){
     FragColor=vec4(color,1.0);
 }
 )";
-
-const char* fDisk=R"(
+const char* fDisk = R"(
 #version 410 core
 in vec3 vPos;
 out vec4 FragColor;
 uniform float time;
+
 void main(){
-    float r=length(vPos.xz);
-    float angle=atan(vPos.z,vPos.x);
-    float doppler=0.6+0.4*sin(angle+time*0.8);
-    float inner=0.7,outer=1.4;
-    float fall=clamp(1.0-(r-inner)/(outer-inner),0.0,1.0);
-    float emission=pow(fall,3.0);
-    vec3 base=vec3(1.3,0.8,0.4);
-    vec3 col=base*emission;
-    col*=vec3(1.0-doppler*0.2,1.0-doppler*0.4,1.0);
-    FragColor=vec4(col,1.0);
+    float r = length(vPos.xz);
+    float angle = atan(vPos.z, vPos.x);
+
+    // rotating plasma waves (flowing look)
+    float swirl = sin(angle * 8.0 + time * 3.0) * 0.1;
+    r += swirl * 0.1;
+
+    // smooth emission falloff, no black outer fade
+    float inner = 0.7;
+    float outer = 1.8;
+    float band = smoothstep(inner, inner + 0.05, r) * (1.0 - smoothstep(outer - 0.15, outer, r));
+    float emission = pow(band, 1.5);
+
+    // slight bend above horizon to fake gravity warp
+    float bend = exp(-pow(r - 1.0, 2.0) * 6.0) * 0.5;
+
+    // color glow (hot inner, cooler outer)
+    vec3 hot = vec3(1.4, 0.8, 0.3);
+    vec3 cool = vec3(0.7, 0.3, 0.1);
+    vec3 col = mix(cool, hot, band);
+    col *= 1.0 + bend * 0.5;
+
+    // mild doppler shift
+    float doppler = 0.5 + 0.5 * sin(angle + time);
+    col *= vec3(1.0 - doppler * 0.15, 1.0 - doppler * 0.3, 1.0);
+
+    FragColor = vec4(col * emission, 1.0);
 }
 )";
+
 
 GLuint makeShader(GLenum t,const char*src){GLuint s=glCreateShader(t);glShaderSource(s,1,&src,nullptr);glCompileShader(s);return s;}
 GLuint makeProg(const char*v,const char*f){GLuint p=glCreateProgram();GLuint vs=makeShader(GL_VERTEX_SHADER,v);GLuint fs=makeShader(GL_FRAGMENT_SHADER,f);glAttachShader(p,vs);glAttachShader(p,fs);glLinkProgram(p);glDeleteShader(vs);glDeleteShader(fs);return p;}
