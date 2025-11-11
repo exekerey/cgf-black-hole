@@ -18,17 +18,17 @@ endif()
 
 set(SOURCES
     main.cpp
+    src/OrbitCamera.cpp
+    src/ShaderProgram.cpp
 )
 
-foreach(src ${SOURCES})
-    get_filename_component(name ${src} NAME_WE)
-    add_executable(${name} ${src})
-    target_include_directories(${name} PRIVATE ${GLM_INCLUDE_DIR})
-    target_link_libraries(${name} PRIVATE glad PkgConfig::GLFW3)
-    if(APPLE)
-        target_link_libraries(${name} PRIVATE "-framework OpenGL" "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
-    else()
-        find_package(OpenGL REQUIRED)
-        target_link_libraries(${name} PRIVATE OpenGL::GL)
-    endif()
-endforeach()
+add_executable(main ${SOURCES})
+target_include_directories(main PRIVATE include ${GLM_INCLUDE_DIR})
+target_link_libraries(main PRIVATE glad PkgConfig::GLFW3)
+
+if(APPLE)
+    target_link_libraries(main PRIVATE "-framework OpenGL" "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
+else()
+    find_package(OpenGL REQUIRED)
+    target_link_libraries(main PRIVATE OpenGL::GL)
+endif()
