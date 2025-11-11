@@ -98,11 +98,11 @@ int main() {
         float mass = 1.0f;
         float diskInner = 6.0f;
         float diskOuter = 30.0f;
-        float temp0 = 9000.0f;
-        float exposure = 1.1f;
+        float temp0 = 11000.0f;
+        float exposure = 1.35f;
         int maxSteps = 700;
         int maxHits = 3;
-        float stepScale = 0.35f;
+        float stepScale = 0.3f;
     } params;
 
     while (!glfwWindowShouldClose(window)) {

@@ -25,61 +25,82 @@ float saturate(float value) {
     return clamp(value, 0.0, 1.0);
 }
 
-vec3 kelvinToRGB(float kelvin) {
-    float temp = kelvin * 0.01;
-    float r, g, b;
-    if (temp <= 66.0) {
-        r = 1.0;
-        g = clamp(0.3900815787690196 * log(temp) - 0.6318414437886275, 0.0, 1.0);
-    } else {
-        float t = temp - 60.0;
-        r = clamp(1.292936186062745 * pow(t, -0.1332047592), 0.0, 1.0);
-        g = clamp(1.129890860895294 * pow(t, -0.0755148492), 0.0, 1.0);
-    }
-    if (temp >= 66.0) {
-        b = 1.0;
-    } else if (temp <= 19.0) {
-        b = 0.0;
-    } else {
-        b = clamp(0.5432067891101961 * log(temp - 10.0) - 1.19625408914, 0.0, 1.0);
-    }
-    return vec3(r, g, b);
+vec3 planckApprox(float temperature) {
+    const float minT = 2000.0;
+    const float maxT = 12000.0;
+    float t = clamp((temperature - minT) / (maxT - minT), 0.0, 1.0);
+    vec3 c0 = vec3(1.0, 0.988, 0.92);     // blinding white-yellow
+    vec3 c1 = vec3(1.0, 0.83, 0.28);      // golden
+    vec3 c2 = vec3(1.0, 0.59, 0.2);       // orange
+    vec3 c3 = vec3(0.72, 0.36, 0.16);     // burnt amber
+    vec3 c4 = vec3(0.22, 0.11, 0.05);     // deep brown
+
+    vec3 warm = mix(c0, c1, smoothstep(0.0, 0.35, t));
+    vec3 mid = mix(c2, c3, smoothstep(0.35, 0.75, t));
+    vec3 cool = mix(c3, c4, smoothstep(0.75, 1.0, t));
+
+    vec3 color = mix(warm, mid, smoothstep(0.2, 0.6, t));
+    color = mix(color, cool, smoothstep(0.6, 1.0, t));
+    return color;
 }
 
 vec3 toneMap(vec3 color) {
-    vec3 mapped = vec3(1.0) - exp(-color * exposure);
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    color *= exposure;
+    vec3 mapped = clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
     return pow(mapped, vec3(1.0 / 2.2));
 }
 
-vec3 diskEmission(vec3 hitPos, vec3 dir, float radius, int order) {
+vec3 diskColorCore(vec3 hitPos, vec3 dir, float radius, int order, float intensityScale, float tempScale, float haloScaleMul) {
     float normalizedRadius = clamp((radius - diskInner) / (diskOuter - diskInner), 0.0, 1.0);
-    float temperature = temp0 * pow(radius / diskInner, -0.75);
-    temperature = clamp(temperature, 1500.0, 15000.0);
+    float temperature = temp0 * pow(radius / diskInner, -0.75) * tempScale;
+    vec3 baseColor = planckApprox(temperature);
 
     vec3 tangent = normalize(vec3(-hitPos.z, 0.0, hitPos.x));
     vec3 view = normalize(-dir);
-    float beta = clamp(sqrt(mass / max(radius, diskInner)) * 0.7, 0.0, 0.92);
+    float beta = clamp(sqrt(mass / max(radius, diskInner)) * 0.8, 0.0, 0.93);
     float gamma = inversesqrt(max(1e-4, 1.0 - beta * beta));
     float doppler = dot(tangent, view);
     float grav = sqrt(max(1e-4, 1.0 - 2.0 * mass / radius));
-    float g = grav / (gamma * (1.0 - beta * doppler));
-    float intensity = pow(max(g, 1e-3), 3.0);
+    float shift = grav / (gamma * max(1e-3, 1.0 - beta * doppler));
+    float dopplerBoost = pow(max(shift, 1e-3), 3.0);
 
-    vec3 baseColor = kelvinToRGB(temperature * g);
     float blueShift = saturate(doppler);
     float redShift = saturate(-doppler);
-    baseColor.rg *= 1.0 + 0.45 * blueShift;
-    baseColor.b *= 1.0 + 0.25 * blueShift;
-    baseColor.r *= 1.0 + 0.4 * redShift;
-    baseColor.gb *= 1.0 - 0.3 * redShift;
+    baseColor.rg *= 1.0 + 0.55 * blueShift;
+    baseColor.b *= 1.0 + 0.35 * blueShift;
+    baseColor.r *= 1.0 + 0.45 * redShift;
+    baseColor.gb *= 1.0 - 0.35 * redShift;
 
-    float radialFade = pow(radius / diskInner, -0.6);
-    radialFade *= smoothstep(diskInner * 1.02, diskInner * 1.08, radius);
-    radialFade *= exp(-normalizedRadius * 0.6);
-    float orderFalloff = exp(-float(order - 1) * 0.4);
+    float intensity = 1.2 * pow(diskInner / max(radius, diskInner), 3.0) * intensityScale;
+    intensity *= exp(-normalizedRadius * 1.4);
+    intensity *= smoothstep(diskInner * 0.98, diskInner * 1.02, radius);
 
-    float filament = 0.55 + 0.45 * sin(radius * 3.3 + time * 2.5 + float(order) * 1.7);
-    return baseColor * intensity * radialFade * orderFalloff * filament;
+    float filament = 0.6 + 0.4 * sin(radius * 3.5 + time * 3.1 + float(order) * 1.9);
+    vec3 color = baseColor * intensity * dopplerBoost * filament;
+
+    float haloScale = 0.35 * diskInner * haloScaleMul;
+    float halo = exp(-pow(hitPos.y / max(haloScale, 1e-3), 2.0));
+    color += baseColor * halo * 0.45 * intensity * haloScaleMul;
+
+    return color;
+}
+
+vec3 diskEmission(vec3 hitPos, vec3 dir, float radius, int order) {
+    float tempScale = (order > 1) ? 0.8 : 1.0;
+    float intensityScale = (order > 1) ? 0.5 : 1.0;
+    return diskColorCore(hitPos, dir, radius, order, intensityScale, tempScale, 1.0);
+}
+
+vec3 diskFarEmission(vec3 hitPos, vec3 dir, float radius) {
+    vec3 liftedHit = hitPos;
+    float lift = mix(0.35, 0.9, clamp((radius - diskInner) / (diskOuter - diskInner), 0.0, 1.0));
+    liftedHit.y = lift * diskInner;
+    return diskColorCore(liftedHit, dir, radius, 2, 0.5, 0.8, 1.6);
 }
 
 vec3 backgroundColor(vec3 dir) {
@@ -106,7 +127,7 @@ vec3 renderRay(vec3 origin, vec3 dir) {
         float radius = length(pos);
         minRadius = min(minRadius, radius);
         if (radius <= horizon) {
-            return vec3(0.0);
+            break;
         }
 
         vec3 acc = -mass * pos / pow(radius, 3.0);
@@ -124,6 +145,9 @@ vec3 renderRay(vec3 origin, vec3 dir) {
             if (radiusHit >= diskInner && radiusHit <= diskOuter) {
                 hits += 1;
                 color += diskEmission(hit, dir, radiusHit, hits);
+                if (hits == 1) {
+                    color += diskFarEmission(hit, dir, radiusHit);
+                }
                 if (hits >= maxHits) {
                     break;
                 }
@@ -149,11 +173,6 @@ void main() {
 
     float impact = length(cross(camPos, dir));
     float shadowImpact = sqrt(27.0) * mass;
-    if (impact < shadowImpact * 0.98) {
-        FragColor = vec4(vec3(0.0), 1.0);
-        return;
-    }
-
     vec3 color = renderRay(camPos, dir);
     FragColor = vec4(toneMap(color), 1.0);
 }
