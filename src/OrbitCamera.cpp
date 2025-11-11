@@ -31,10 +31,6 @@ OrbitCamera::OrbitCamera(float distance)
 
 void OrbitCamera::attach(GLFWwindow* window) {
     mWindow = window;
-    glfwSetWindowUserPointer(window, this);
-    glfwSetMouseButtonCallback(window, MouseButtonCallback);
-    glfwSetCursorPosCallback(window, CursorCallback);
-    glfwSetScrollCallback(window, ScrollCallback);
 }
 
 void OrbitCamera::setDistanceBounds(float minDistance, float maxDistance) {
@@ -73,27 +69,6 @@ glm::vec3 OrbitCamera::forward() const {
 
 glm::vec3 OrbitCamera::outwardDirection() const {
     return glm::normalize(position());
-}
-
-void OrbitCamera::MouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
-    auto* camera = static_cast<OrbitCamera*>(glfwGetWindowUserPointer(window));
-    if (camera) {
-        camera->handleMouseButton(button, action);
-    }
-}
-
-void OrbitCamera::CursorCallback(GLFWwindow* window, double x, double y) {
-    auto* camera = static_cast<OrbitCamera*>(glfwGetWindowUserPointer(window));
-    if (camera) {
-        camera->handleCursor(x, y);
-    }
-}
-
-void OrbitCamera::ScrollCallback(GLFWwindow* window, double x, double y) {
-    auto* camera = static_cast<OrbitCamera*>(glfwGetWindowUserPointer(window));
-    if (camera) {
-        camera->handleScroll(static_cast<float>(y));
-    }
 }
 
 void OrbitCamera::handleMouseButton(int button, int action) {

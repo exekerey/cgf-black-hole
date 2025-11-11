@@ -18,15 +18,11 @@ public:
     glm::vec3 forward() const;
     glm::vec3 outwardDirection() const;
 
-private:
-    static void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods);
-    static void CursorCallback(GLFWwindow* window, double x, double y);
-    static void ScrollCallback(GLFWwindow* window, double x, double y);
-
     void handleMouseButton(int button, int action);
     void handleCursor(double x, double y);
     void handleScroll(double yOffset);
 
+private:
     float mYaw;
     float mPitch;
     float mDistance;

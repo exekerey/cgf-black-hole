@@ -20,6 +20,7 @@ set(SOURCES
     main.cpp
     src/OrbitCamera.cpp
     src/ShaderProgram.cpp
+    src/Overlay.cpp
 )
 
 add_executable(main ${SOURCES})
