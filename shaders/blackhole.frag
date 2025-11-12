@@ -173,6 +173,7 @@ vec3 diskColorCore(vec3 hitPos, vec3 dir, float radius, int order, float intensi
     intensity *= mix(1.5, 0.25, normalizedRadius);  // Peak near photon ring
     intensity *= dopplerBrightness;
     intensity *= dopplerBoost * 0.7;  // Reduce overall boost slightly
+    intensity *= 1.4;  // Overall brighten to counter stronger opacity
 
     // Subtle turbulence filaments
     float filament = 0.9 + 0.2 * sin(radius * 3.5 + time * 3.1 + float(order) * 1.9);
@@ -182,7 +183,7 @@ vec3 diskColorCore(vec3 hitPos, vec3 dir, float radius, int order, float intensi
     float haloScale = 0.4 * diskInner * haloScaleMul;
     float halo = exp(-pow(hitPos.y / max(haloScale, 1e-3), 2.0));
     vec3 haloTint = mix(baseColor, recedeTint, 0.3);
-    color += haloTint * halo * 0.15 * haloScaleMul * volumetricFalloff;
+    color += haloTint * halo * 0.05 * haloScaleMul * volumetricFalloff;  // Reduce glow to sharpen silhouette
 
     return color;
 }
@@ -244,8 +245,9 @@ vec3 diskEmission(vec3 hitPos, vec3 dir, float radius, int order) {
 
     // Cotton-like gaseous texture
     float wisps = sampleCloudLayers(hitPos, dir, 1.0);
-    base *= (1.0 + wisps * 0.16);
-    base += vec3(1.0, 0.424, 0.078) * wisps * 0.07;
+    float crispWisps = pow(wisps, 1.35);
+    base *= (1.0 + crispWisps * 0.14);
+    base += vec3(1.0, 0.424, 0.078) * crispWisps * 0.07;
 
     return base;
 }
@@ -262,8 +264,9 @@ vec3 diskFarEmission(vec3 hitPos, vec3 dir, float radius) {
     base = mix(base, vec3(0.694, 0.173, 0.055), 0.35);
 
     float wisps = sampleCloudLayers(liftedHit, dir, 0.7);
-    base *= (1.0 + wisps * 0.12);
-    base += vec3(0.694, 0.173, 0.055) * wisps * 0.05;
+    float crispWisps = pow(wisps, 1.35);
+    base *= (1.0 + crispWisps * 0.11);
+    base += vec3(0.694, 0.173, 0.055) * crispWisps * 0.055;
 
     return base;
 }
@@ -397,7 +400,7 @@ vec3 getVolumeEmission(vec3 p) {
     float dopplerBrightness = 1.0 + approaching * 0.6 - receding * 0.35;
     dopplerBrightness *= angularBias;  // Apply angular asymmetry
 
-    return emissionColor * brightness * dopplerBrightness * 0.6;
+    return emissionColor * brightness * dopplerBrightness * 0.95;
 }
 
 vec3 renderRay(vec3 origin, vec3 dir) {
@@ -411,7 +414,8 @@ vec3 renderRay(vec3 origin, vec3 dir) {
     float impact = length(cross(origin, dir));
 
     // Volumetric parameters
-    const float SIGMA_T = 1.0;
+    const float SIGMA_T = 2.0;  // Stronger extinction further thickens the disk volume
+    const float kOpaqueDensity = 0.12;  // Treat dense disk regions as fully opaque
     float transmittance = 1.0;
 
     for (int i = 0; i < maxSteps; ++i) {
@@ -440,6 +444,12 @@ vec3 renderRay(vec3 origin, vec3 dir) {
             color += transmittance * emission * density * step * 1.8;
 
             // Update transmittance
+            bool solidHit = density >= kOpaqueDensity;
+            if (solidHit) {
+                transmittance = 0.0;
+                break;
+            }
+
             transmittance *= stepTransmittance;
 
             // Early exit if nearly opaque
@@ -459,7 +469,8 @@ vec3 renderRay(vec3 origin, vec3 dir) {
 
     // Background contribution with volumetric transmittance
     vec3 background = backgroundColor(dir) * 0.2 + sampleEnvironment(dir);
-    color += transmittance * background;
+    float backgroundVisibility = pow(transmittance, 2.4);
+    color += backgroundVisibility * background;
 
     return color;
 }
