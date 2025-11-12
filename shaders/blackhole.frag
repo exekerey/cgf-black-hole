@@ -462,6 +462,10 @@ vec3 renderRay(vec3 origin, vec3 dir) {
         step = mix(0.02, stepScale, saturate((radius - horizon) / (diskOuter * 0.5)));
     }
 
+    if (minRadius <= horizon) {
+        return vec3(0.0);
+    }
+
     // Very thin photon ring at r ≈ 3M, ×2 intensity, tight bloom (2-3px)
     float photonBand = exp(-pow((impact - photonImpact) / (0.08 * photonImpact), 2.0));  // Tighter width
     photonBand *= smoothstep(0.0, 1.0, 1.0 - minRadius / (3.2 * mass));
