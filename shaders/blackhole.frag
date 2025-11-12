@@ -206,28 +206,30 @@ float sampleCloudLayers(vec3 hitPos, vec3 viewDir, float layerAttenuation) {
 
     float accumIntensity = 0.0;
     float accumAlpha = 0.0;
-    const int kLayers = 8;
+    const int kLayers = 5;
     for (int i = 0; i < kLayers; ++i) {
-        float layer = (float(i) / float(kLayers - 1) - 0.5) * layerDepth * layerAttenuation;
+        float layerSpread = mix(0.35, 0.7, radialNorm);
+        float layer = (float(i) / float(kLayers - 1) - 0.5) * layerDepth * layerAttenuation * layerSpread;
 
-        // Lower frequency noise for cotton-like appearance (0.6× scale)
-        vec3 noisePos = vec3(uv * noiseScale * 0.6, layer * 1.2) + vec3(0.0, 0.0, time * 0.08 + float(i) * 0.15);
-        float n = layeredNoise(noisePos);
+        vec3 noisePos = vec3(uv * noiseScale * 0.65, layer * 1.05);
+        noisePos += vec3(0.0, 0.0, time * 0.07 + float(i) * 0.1);
+        float coarse = layeredNoise(noisePos);
+        float detail = layeredNoise(noisePos * 1.8 + vec3(0.0, 0.0, time * 0.15));
+        float n = mix(coarse, detail, 0.4);
 
-        // Softer density transitions
-        float density = pow(smoothstep(0.2, 0.9, n), cloudSharpness * 0.8);
-        float layerFalloff = exp(-layer * layer * 2.8);
-        float radialFalloff = exp(-pow(radialNorm, 1.2) * 2.5);
+        float density = pow(smoothstep(0.35, 0.9, n), cloudSharpness * 0.9);
+        float layerFalloff = exp(-layer * layer * 3.4);
+        float radialFalloff = exp(-pow(radialNorm, 1.05) * 3.0);
+        float detailBoost = mix(0.8, 1.15, smoothstep(0.45, 0.85, detail));
 
-        // Reduced modulation intensity (0.25) for semi-transparent gas
-        float opacity = density * layerFalloff * radialFalloff * 0.25;
+        float opacity = density * layerFalloff * radialFalloff * detailBoost * 0.12;
         if (opacity <= 1e-4) {
             continue;
         }
 
         accumIntensity += (1.0 - accumAlpha) * opacity;
-        accumAlpha += opacity * (1.0 / float(kLayers));
-        if (accumAlpha > 0.85) {  // Opacity < 1 so stars peek through
+        accumAlpha += opacity * (0.7 / float(kLayers));
+        if (accumAlpha > 0.68) {
             break;
         }
     }
@@ -242,8 +244,8 @@ vec3 diskEmission(vec3 hitPos, vec3 dir, float radius, int order) {
 
     // Cotton-like gaseous texture
     float wisps = sampleCloudLayers(hitPos, dir, 1.0);
-    base *= (1.0 + wisps * 0.4);  // Moderate turbulent variation
-    base += vec3(1.0, 0.424, 0.078) * wisps * 0.15;  // #ff6c14 orange wisps
+    base *= (1.0 + wisps * 0.16);
+    base += vec3(1.0, 0.424, 0.078) * wisps * 0.07;
 
     return base;
 }
@@ -260,8 +262,8 @@ vec3 diskFarEmission(vec3 hitPos, vec3 dir, float radius) {
     base = mix(base, vec3(0.694, 0.173, 0.055), 0.35);
 
     float wisps = sampleCloudLayers(liftedHit, dir, 0.7);
-    base *= (1.0 + wisps * 0.3);
-    base += vec3(0.694, 0.173, 0.055) * wisps * 0.12;  // Reddish wisps
+    base *= (1.0 + wisps * 0.12);
+    base += vec3(0.694, 0.173, 0.055) * wisps * 0.05;
 
     return base;
 }
@@ -296,19 +298,19 @@ float getVolumeDensity(vec3 p) {
     vec2 uvFine = vec2(radius * 35.0, rotatedAngle * 250.0);
     vec2 uvMicro = vec2(radius * 80.0, rotatedAngle * 600.0);
 
-    float coarseDensity = noise3d(vec3(uvCoarse, p.y * 1.5));
-    float mediumStreaks = noise3d(vec3(uvMedium, p.y * 2.5));
-    float fineGrain = noise3d(vec3(uvFine, p.y * 3.5));
-    float microDetail = noise3d(vec3(uvMicro, p.y * 5.0));
+    float coarseDensity = noise3d(vec3(uvCoarse, p.y * 1.2));
+    float mediumStreaks = noise3d(vec3(uvMedium, p.y * 2.2));
+    float fineGrain = noise3d(vec3(uvFine, p.y * 3.0));
+    float microDetail = noise3d(vec3(uvMicro, p.y * 4.0));
 
-    // Weight: coarse structure 45%, medium streaks 30%, fine 15%, micro 10%
-    float turbulence = coarseDensity * 0.45 + mediumStreaks * 0.30 + fineGrain * 0.15 + microDetail * 0.10;
+    // Weight: slightly reduce high-frequency contribution
+    float turbulence = coarseDensity * 0.4 + mediumStreaks * 0.35 + fineGrain * 0.17 + microDetail * 0.08;
 
     // RADIAL FALLOFF: Nonlinear, strong inner concentration
-    float radialFalloff = pow(1.0 - normalizedR, 2.5);
+    float radialFalloff = pow(1.0 - normalizedR, 2.0);
 
-    // VERTICAL FALLOFF: Exponential from midplane
-    float H = layerDepth * 0.35;
+    // VERTICAL FALLOFF: Exponential from midplane (narrower thickness)
+    float H = layerDepth * 0.24;
     float verticalDensity = exp(-abs(p.y) / max(H, 0.01));
 
     // CIRCULAR BOUNDARY FIRST (to preserve perfect circle shape)
@@ -327,13 +329,14 @@ float getVolumeDensity(vec3 p) {
 
     // Combine all components: radial falloff * turbulence * angular variation
     float density = radialFalloff * verticalDensity;
-    density *= (0.3 + 0.7 * turbulence);  // Turbulence modulation
-    density *= angularStrength;  // Angular variation (interior only)
+    float crispMask = smoothstep(0.4, 0.9, turbulence);
+    density *= mix(0.4, 0.95, crispMask);
+    density *= angularStrength;
 
     // Apply circular mask LAST to ensure perfect circle
     density *= circularMask;
 
-    return saturate(density) * 1.5;
+    return saturate(density) * 0.9;
 }
 
 vec3 getVolumeEmission(vec3 p) {
@@ -347,15 +350,13 @@ vec3 getVolumeEmission(vec3 p) {
 
     // RADIAL FALLOFF FIRST: Inner white-gold → outer red-black
     float brightness = pow(1.0 - normalizedR, 3.0);
-    brightness = clamp(brightness, 0.0, 0.9);  // Clamp to prevent overexposure
+    brightness = clamp(brightness, 0.0, 0.72);
 
-    // THEN turbulent brightness modulation (subtle, applied after falloff)
-    vec2 uvTurb = vec2(radius * 6.0, rotatedAngle * 15.0 + time * 0.3);
-    vec2 uvMicro = vec2(radius * 25.0, rotatedAngle * 80.0 + time * 0.5);
-    float brightTurb = noise3d(vec3(uvTurb, p.y * 2.0)) * 0.7 + noise3d(vec3(uvMicro, p.y * 3.5)) * 0.3;
+    vec2 uvTurb = vec2(radius * 7.5, rotatedAngle * 16.0 + time * 0.3);
+    vec2 uvMicro = vec2(radius * 26.0, rotatedAngle * 100.0 + time * 0.55);
+    float brightTurb = noise3d(vec3(uvTurb, p.y * 2.1)) * 0.6 + noise3d(vec3(uvMicro, p.y * 3.3)) * 0.4;
 
-    // Apply turbulence as subtle modulation (0.8 to 1.2 range)
-    brightness *= mix(0.8, 1.2, brightTurb);
+    brightness *= mix(0.8, 1.18, brightTurb);
 
     // COLOR TEMPERATURE PALETTE: White-gold → orange → deep red → near-black
     vec3 whiteGold = vec3(1.0, 0.969, 0.8);        // #FFF7CC - white-gold (plasma hot)
@@ -410,7 +411,7 @@ vec3 renderRay(vec3 origin, vec3 dir) {
     float impact = length(cross(origin, dir));
 
     // Volumetric parameters
-    const float SIGMA_T = 1.2;  // Extinction coefficient
+    const float SIGMA_T = 1.0;
     float transmittance = 1.0;
 
     for (int i = 0; i < maxSteps; ++i) {
@@ -436,7 +437,7 @@ vec3 renderRay(vec3 origin, vec3 dir) {
 
             // Emission from this volume element
             vec3 emission = getVolumeEmission(pos);
-            color += transmittance * emission * density * step * 3.0;
+            color += transmittance * emission * density * step * 1.8;
 
             // Update transmittance
             transmittance *= stepTransmittance;

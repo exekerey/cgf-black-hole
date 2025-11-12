@@ -109,17 +109,17 @@ struct RenderParams {
     float mass = 1.0f;
     float diskInner = 6.0f;
     float diskOuter = 30.0f;
-    float diskThickness = 1.5f;    // Vertical thickness of cloud volume
+    float diskThickness = 0.55f;   // Vertical thickness of cloud volume
     float temp0 = 11000.0f;
     float exposure = 1.35f;
     int maxSteps = 700;
     int maxHits = 3;
     float stepScale = 0.3f;
-    float noiseScale = 0.8f;       // Messy turbulent curves
-    float layerDepth = 3.5f;       // Depth of wispy layers
+    float noiseScale = 0.7f;       // Slightly calmer wisps
+    float layerDepth = 1.6f;       // Depth of wispy layers
     float lensStrength = 0.4f;     // Gravitational distortion
     float spinSpeed = 0.15f;       // Rotation speed
-    float cloudSharpness = 1.8f;   // Sharp turbulent edges
+    float cloudSharpness = 2.2f;   // Sharper turbulent edges
 };
 
 struct LensingParams {
