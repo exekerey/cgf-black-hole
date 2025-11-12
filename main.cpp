@@ -206,25 +206,78 @@ glm::mat3 computeCameraBasis(const glm::vec3& forward) {
 }
 
 glm::vec3 randomStarColor(float seed) {
-    glm::vec3 cool(0.4f, 0.5f, 1.0f);
-    glm::vec3 warm(1.2f, 0.9f, 0.6f);
-    return glm::mix(cool, warm, seed);
+    (void)seed;
+    return glm::vec3(1.0f);
 }
 
 GLuint createStarfieldTexture() {
-    const int width = 2048;
-    const int height = 1024;
+    const int width = 4096;
+    const int height = 2048;
     std::vector<glm::vec3> pixels(width * height, glm::vec3(0.0f));
     std::mt19937 rng(4242);
     std::uniform_real_distribution<float> rand01(0.0f, 1.0f);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
-            float glow = std::pow(rand01(rng), 6.0f) * 0.015f;
-            float sparkle = (rand01(rng) < 0.0004f) ? (2.0f + 12.0f * rand01(rng)) : 0.0f;
+            float faintGlow = std::pow(rand01(rng), 14.0f) * 0.0006f;
             glm::vec3 color = randomStarColor(rand01(rng));
-            pixels[y * width + x] = color * (glow + sparkle);
+            pixels[y * width + x] = color * faintGlow;
         }
     }
+
+    auto wrapX = [&](int x) {
+        int wrapped = x % width;
+        if (wrapped < 0) {
+            wrapped += width;
+        }
+        return wrapped;
+    };
+
+    auto splatStar = [&](float cx, float cy, float radius, float intensity, const glm::vec3& color) {
+        int minY = std::max(0, static_cast<int>(std::floor(cy - radius - 2.0f)));
+        int maxY = std::min(height - 1, static_cast<int>(std::ceil(cy + radius + 2.0f)));
+        int minX = static_cast<int>(std::floor(cx - radius - 2.0f));
+        int maxX = static_cast<int>(std::ceil(cx + radius + 2.0f));
+        for (int y = minY; y <= maxY; ++y) {
+            float pyCenter = static_cast<float>(y) + 0.5f;
+            float dy = pyCenter - cy;
+            for (int x = minX; x <= maxX; ++x) {
+                int wrappedX = wrapX(x);
+                float pxCenter = static_cast<float>(wrappedX) + 0.5f;
+                float dx = pxCenter - cx;
+                if (dx > static_cast<float>(width) * 0.5f) {
+                    dx -= static_cast<float>(width);
+                } else if (dx < -static_cast<float>(width) * 0.5f) {
+                    dx += static_cast<float>(width);
+                }
+                float dist = std::sqrt(dx * dx + dy * dy);
+                if (dist > radius) {
+                    continue;
+                }
+                float normalized = dist / std::max(radius, 1e-4f);
+                float core = std::exp(-normalized * normalized * 6.0f);
+                float outer = std::max(0.0f, 1.0f - normalized);
+                float falloff = 0.85f * core + 0.15f * outer * outer;
+                pixels[y * width + wrappedX] += color * (intensity * falloff);
+            }
+        }
+    };
+
+    const int starCount = (width * height) / 32;
+    for (int i = 0; i < starCount; ++i) {
+        float cx = rand01(rng) * static_cast<float>(width);
+        float cy = rand01(rng) * static_cast<float>(height);
+        bool bright = rand01(rng) < 0.08f;
+        float baseRadius = bright ? glm::mix(0.45f, 0.95f, rand01(rng))
+                                  : glm::mix(0.2f, 0.6f, rand01(rng));
+        float radius = std::min(baseRadius, 0.95f);
+        float baseIntensity = bright ? glm::mix(0.08f, 0.24f, rand01(rng))
+                                     : glm::mix(0.015f, 0.08f, rand01(rng));
+        float flicker = 0.8f + 0.4f * rand01(rng);
+        float intensity = baseIntensity * flicker;
+        glm::vec3 color = randomStarColor(rand01(rng));
+        splatStar(cx, cy, radius, intensity, color);
+    }
+
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);

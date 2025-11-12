@@ -11,9 +11,8 @@
 namespace {
 
 glm::vec3 randomStarColor(float seed) {
-    const glm::vec3 cool(0.4f, 0.5f, 1.0f);
-    const glm::vec3 warm(1.2f, 0.9f, 0.6f);
-    return glm::mix(cool, warm, seed);
+    (void)seed;
+    return glm::vec3(1.0f);
 }
 
 glm::vec3 blackbodyApprox(float kelvin) {
