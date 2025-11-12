@@ -290,19 +290,19 @@ float getVolumeDensity(vec3 p) {
     float angularVelocity = 1.0 / pow(max(radius / diskInner, 1.0), 1.5);
     float rotatedAngle = angle + time * spinSpeed * angularVelocity * 2.0;
 
-    // TANGENTIAL STRETCHING: Elongate noise along rotation direction
-    // High aspect ratio (radial × 8.0, tangential × 80.0) creates streaks
-    vec2 uvCoarse = vec2(radius * 8.0, rotatedAngle * 80.0);
-    vec2 uvFine = vec2(radius * 20.0, rotatedAngle * 160.0);
+    // MULTI-SCALE TURBULENCE: 4 layers from coarse to micro
+    vec2 uvCoarse = vec2(radius * 6.0, rotatedAngle * 60.0);
+    vec2 uvMedium = vec2(radius * 15.0, rotatedAngle * 120.0);
+    vec2 uvFine = vec2(radius * 35.0, rotatedAngle * 250.0);
+    vec2 uvMicro = vec2(radius * 80.0, rotatedAngle * 600.0);
 
-    // MULTI-FREQUENCY TURBULENCE: Coarse density patches + fine grain
-    float coarseTurbulence = noise3d(vec3(uvCoarse, p.y * 2.0));
-    float fineGrain = noise3d(vec3(uvFine, p.y * 4.0));
-    float turbulence = coarseTurbulence * 0.6 + fineGrain * 0.4;
+    float coarseDensity = noise3d(vec3(uvCoarse, p.y * 1.5));
+    float mediumStreaks = noise3d(vec3(uvMedium, p.y * 2.5));
+    float fineGrain = noise3d(vec3(uvFine, p.y * 3.5));
+    float microDetail = noise3d(vec3(uvMicro, p.y * 5.0));
 
-    // Additional layer for messy interior variation
-    float mediumDetail = noise3d(vec3(radius * 12.0, rotatedAngle * 120.0, p.y * 3.0));
-    turbulence = turbulence * 0.7 + mediumDetail * 0.3;
+    // Weight: coarse structure 45%, medium streaks 30%, fine 15%, micro 10%
+    float turbulence = coarseDensity * 0.45 + mediumStreaks * 0.30 + fineGrain * 0.15 + microDetail * 0.10;
 
     // RADIAL FALLOFF: Nonlinear, strong inner concentration
     float radialFalloff = pow(1.0 - normalizedR, 2.5);
@@ -311,14 +311,27 @@ float getVolumeDensity(vec3 p) {
     float H = layerDepth * 0.35;
     float verticalDensity = exp(-abs(p.y) / max(H, 0.01));
 
-    // Combine: base density modulated by turbulence (not multiplied)
-    // This keeps messy variation throughout, not just at edges
-    float density = radialFalloff * verticalDensity;
-    density *= (0.4 + 0.6 * turbulence);  // 40% base + 60% turbulent variation
+    // CIRCULAR BOUNDARY FIRST (to preserve perfect circle shape)
+    float circularMask = smoothstep(diskInner * 0.90, diskInner * 1.08, radius);
+    circularMask *= smoothstep(diskOuter * 1.4, diskOuter * 0.85, radius);
 
-    // Smooth edges
-    density *= smoothstep(diskInner * 0.95, diskInner * 1.05, radius);
-    density *= smoothstep(diskOuter * 1.05, diskOuter * 0.95, radius);
+    // IRREGULAR FILAMENT GAPS: Noisy angular modulation (NOT clean sine!)
+    // Only apply in interior, fade out near edges to preserve circular shape
+    vec2 angularUV = vec2(angle * 2.5 + radius * 0.4, time * 0.12);
+    float angularNoise = noise3d(vec3(angularUV, p.y * 0.8));
+    float filamentPattern = smoothstep(0.25, 0.75, angularNoise);
+
+    // Fade angular modulation near edges (keep it only in interior)
+    float interiorMask = smoothstep(0.0, 0.15, normalizedR) * smoothstep(1.0, 0.85, normalizedR);
+    float angularStrength = mix(1.0, mix(0.75, 1.15, filamentPattern), interiorMask);
+
+    // Combine all components: radial falloff * turbulence * angular variation
+    float density = radialFalloff * verticalDensity;
+    density *= (0.3 + 0.7 * turbulence);  // Turbulence modulation
+    density *= angularStrength;  // Angular variation (interior only)
+
+    // Apply circular mask LAST to ensure perfect circle
+    density *= circularMask;
 
     return saturate(density) * 1.5;
 }
@@ -328,47 +341,62 @@ vec3 getVolumeEmission(vec3 p) {
     float normalizedR = saturate((radius - diskInner) / (diskOuter - diskInner));
     float angle = atan(p.z, p.x);
 
-    // NONLINEAR BRIGHTNESS FALLOFF: Inner white-hot → outer red-black
-    float brightness = pow(1.0 - normalizedR, 3.0);
-
     // Differential rotation for turbulence
     float angularVelocity = 1.0 / pow(max(radius / diskInner, 1.0), 1.5);
     float rotatedAngle = angle + time * spinSpeed * angularVelocity * 2.0;
 
-    // Turbulent brightness modulation (subtle, not overpowering)
-    vec2 uvTurb = vec2(radius * 10.0, rotatedAngle * 100.0);
-    float brightTurb = noise3d(vec3(uvTurb, p.y * 2.5));
-    brightness *= (0.8 + 0.2 * brightTurb);
+    // RADIAL FALLOFF FIRST: Inner white-gold → outer red-black
+    float brightness = pow(1.0 - normalizedR, 3.0);
+    brightness = clamp(brightness, 0.0, 0.9);  // Clamp to prevent overexposure
 
-    // COLOR TEMPERATURE PALETTE: ~6000K inner → ~3000K outer → near-black
-    vec3 whiteHot = vec3(1.0, 0.9, 0.7);           // 6000K white-hot inner rim
-    vec3 orange = vec3(1.0, 0.45, 0.1);            // 4000K orange
-    vec3 deepRed = vec3(0.6, 0.1, 0.0);            // 3000K deep red
-    vec3 nearBlack = vec3(0.05, 0.01, 0.0);        // Cool outer edge
+    // THEN turbulent brightness modulation (subtle, applied after falloff)
+    vec2 uvTurb = vec2(radius * 6.0, rotatedAngle * 15.0 + time * 0.3);
+    vec2 uvMicro = vec2(radius * 25.0, rotatedAngle * 80.0 + time * 0.5);
+    float brightTurb = noise3d(vec3(uvTurb, p.y * 2.0)) * 0.7 + noise3d(vec3(uvMicro, p.y * 3.5)) * 0.3;
+
+    // Apply turbulence as subtle modulation (0.8 to 1.2 range)
+    brightness *= mix(0.8, 1.2, brightTurb);
+
+    // COLOR TEMPERATURE PALETTE: White-gold → orange → deep red → near-black
+    vec3 whiteGold = vec3(1.0, 0.969, 0.8);        // #FFF7CC - white-gold (plasma hot)
+    vec3 orange = vec3(1.0, 0.612, 0.239);         // #FF9C3D - orange
+    vec3 deepRed = vec3(0.169, 0.0, 0.0);          // #2B0000 - deep red
+    vec3 nearBlack = vec3(0.02, 0.0, 0.0);         // Near-black cool outer
 
     // Gradient mapping with brightness
     vec3 emissionColor;
-    if (brightness > 0.7) {
-        // Very inner: white-hot
-        emissionColor = mix(orange, whiteHot, (brightness - 0.7) / 0.3);
-    } else if (brightness > 0.3) {
+    if (brightness > 0.65) {
+        // Very inner: white-gold (plasma-hot)
+        emissionColor = mix(orange, whiteGold, (brightness - 0.65) / 0.30);
+    } else if (brightness > 0.25) {
         // Mid: orange → deep red
-        emissionColor = mix(deepRed, orange, (brightness - 0.3) / 0.4);
+        emissionColor = mix(deepRed, orange, (brightness - 0.25) / 0.40);
     } else {
         // Outer: deep red → near-black
-        emissionColor = mix(nearBlack, deepRed, brightness / 0.3);
+        emissionColor = mix(nearBlack, deepRed, brightness / 0.25);
     }
 
-    // DOPPLER BEAMING: Subtle brightness asymmetry
+    // DOPPLER ASYMMETRY: Approaching side brighter+bluer, receding side dimmer+redder
     vec3 tangent = normalize(vec3(-p.z, 0.0, p.x));
     vec3 toCamera = normalize(camPos - p);
     float doppler = dot(tangent, toCamera);
 
+    // View angle relative to rotation: one side should be consistently brighter
+    float viewAngle = atan(toCamera.z, toCamera.x);
+    float rotationDirection = rotatedAngle;
+    float angularBias = 1.0 + 0.5 * cos(viewAngle + rotationDirection);
+
+    // Approaching: brighter + slight blue shift toward white-gold
     float approaching = saturate(doppler);
     float receding = saturate(-doppler);
-    float dopplerBrightness = 1.0 + approaching * 0.4 - receding * 0.25;
 
-    return emissionColor * brightness * dopplerBrightness * 0.5;  // Reduced overall intensity
+    emissionColor = mix(emissionColor, whiteGold, approaching * 0.25);  // Blue shift
+    emissionColor = mix(emissionColor, deepRed * 0.6, receding * 0.2);  // Red shift
+
+    float dopplerBrightness = 1.0 + approaching * 0.6 - receding * 0.35;
+    dopplerBrightness *= angularBias;  // Apply angular asymmetry
+
+    return emissionColor * brightness * dopplerBrightness * 0.6;
 }
 
 vec3 renderRay(vec3 origin, vec3 dir) {
