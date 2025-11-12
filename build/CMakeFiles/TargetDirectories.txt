@@ -1,4 +1,4 @@
-/Users/danial/uni/cgf/blackhole/build/CMakeFiles/glad.dir
-/Users/danial/uni/cgf/blackhole/build/CMakeFiles/main.dir
-/Users/danial/uni/cgf/blackhole/build/CMakeFiles/edit_cache.dir
-/Users/danial/uni/cgf/blackhole/build/CMakeFiles/rebuild_cache.dir
+/Users/danial/uni/cgf/blackholeclaude/build/CMakeFiles/glad.dir
+/Users/danial/uni/cgf/blackholeclaude/build/CMakeFiles/main.dir
+/Users/danial/uni/cgf/blackholeclaude/build/CMakeFiles/edit_cache.dir
+/Users/danial/uni/cgf/blackholeclaude/build/CMakeFiles/rebuild_cache.dir

@@ -73,33 +73,39 @@ float layeredNoise(vec3 p) {
 }
 
 vec3 diskPalette(float radiusNorm) {
-    const vec3 inner0 = vec3(1.0, 0.969, 0.8);   // #FFF7CC
-    const vec3 inner1 = vec3(1.0, 0.922, 0.541); // #FFEB8A
-    const vec3 mid0 = vec3(1.0, 0.702, 0.278);   // #FFB347
-    const vec3 mid1 = vec3(1.0, 0.6, 0.2);       // #FF9933
-    const vec3 outer0 = vec3(0.8, 0.357, 0.121); // #CC5B1F
-    const vec3 outer1 = vec3(0.502, 0.169, 0.043); // #802B0B
+    // Volumetric plasma gradient: deep red → orange → dim amber
+    // #ff2600 → #ff7a00 → #b22a00 with zone-specific colors
+    const vec3 innerRim = vec3(1.0, 0.227, 0.0);      // #ff3a00 - orange-red (inner rim)
+    const vec3 midDisk = vec3(1.0, 0.424, 0.078);     // #ff6c14 - deep orange
+    const vec3 outerEdge = vec3(0.502, 0.169, 0.043); // #802b0b - dim red-brown
+    const vec3 farArches = vec3(0.694, 0.173, 0.055); // #b12c0e - reddish (far side)
+    const vec3 black = vec3(0.0);
 
     float t = saturate(radiusNorm);
-    if (t < 0.33) {
-        float local = smoothstep(0.0, 0.33, t);
-        return mix(inner0, inner1, local);
+
+    if (t < 0.25) {
+        // Inner rim → mid disk
+        return mix(innerRim, midDisk, t / 0.25);
     } else if (t < 0.7) {
-        float local = smoothstep(0.33, 0.7, t);
-        return mix(mid0, mid1, local);
+        // Mid disk → outer edge
+        return mix(midDisk, outerEdge, (t - 0.25) / 0.45);
     } else {
-        float local = smoothstep(0.7, 1.0, t);
-        return mix(outer0, outer1, local);
+        // Outer edge → black fade
+        return mix(outerEdge, black, (t - 0.7) / 0.3);
     }
 }
 
 vec3 toneMap(vec3 color) {
+    // Warm white-point to preserve orange saturation
+    vec3 whitePoint = vec3(1.0, 0.85, 0.7);
+    color *= exposure;
+    color /= whitePoint;
+
     const float a = 2.51;
     const float b = 0.03;
     const float c = 2.43;
     const float d = 0.59;
     const float e = 0.14;
-    color *= exposure;
     vec3 mapped = clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
     return pow(mapped, vec3(1.0 / 2.2));
 }
@@ -127,12 +133,17 @@ vec3 diskColorCore(vec3 hitPos, vec3 dir, float radius, int order, float intensi
     float normalizedRadius = clamp((radius - diskInner) / (diskOuter - diskInner), 0.0, 1.0);
     vec3 baseColor = diskPalette(normalizedRadius);
     float radiusRatio = max(radius / max(diskInner, 1e-3), 1.0);
+
+    // Reduce Planck LUT influence to 0.15 (was higher)
     float peakTemp = temp0 * tempScale;
     float temperature = clamp(peakTemp * pow(radiusRatio, -0.75), 2500.0, 15000.0);
     float tempNorm = saturate((temperature - 2500.0) / 12500.0);
-    baseColor = mix(vec3(0.78, 0.32, 0.12), baseColor, tempNorm);
-    float hotMix = smoothstep(0.0, 0.35, 1.0 - normalizedRadius);
-    baseColor = mix(baseColor, vec3(1.0, 0.95, 0.82), hotMix * 0.4);
+    vec3 planckTint = vec3(1.0, 0.4, 0.1);  // Keep it red/orange, not white
+    baseColor = mix(baseColor, planckTint, tempNorm * 0.15);  // Only 15% Planck influence
+
+    // Volumetric thickness falloff: exp(-abs(y)/H) where H ≈ 0.25 × diskInner
+    float H = 0.25 * diskInner;
+    float volumetricFalloff = exp(-abs(hitPos.y) / max(H, 1e-3));
 
     vec3 tangent = normalize(vec3(-hitPos.z, 0.0, hitPos.x));
     vec3 view = normalize(-dir);
@@ -143,30 +154,35 @@ vec3 diskColorCore(vec3 hitPos, vec3 dir, float radius, int order, float intensi
     float shift = grav / (gamma * max(1e-3, 1.0 - beta * doppler));
     float dopplerBoost = pow(max(shift, 0.2), 3.0);
 
-    float blueShift = saturate(doppler);
-    float redShift = saturate(-doppler);
-    vec3 hotHighlight = vec3(1.0, 0.98, 0.9);
-    vec3 redHighlight = vec3(0.65, 0.26, 0.08);
-    baseColor = mix(baseColor, hotHighlight, blueShift * 0.4);
-    baseColor = mix(baseColor, redHighlight, redShift * 0.55);
+    // Doppler asymmetry: +50% approaching, -30% receding
+    float approaching = saturate(doppler);
+    float receding = saturate(-doppler);
+    vec3 approachTint = vec3(1.0, 0.424, 0.078);  // Stay in orange range
+    vec3 recedeTint = vec3(0.694, 0.173, 0.055);  // Reddish #b12c0e
+    baseColor = mix(baseColor, approachTint, approaching * 0.3);  // Hue preservation
+    baseColor = mix(baseColor, recedeTint, receding * 0.25);
 
-    float radialFalloff = pow(radiusRatio, -3.0);
-    radialFalloff *= smoothstep(diskInner * 0.99, diskInner * 1.04, radius);
-    radialFalloff *= exp(-normalizedRadius * 0.95);
+    float dopplerBrightness = 1.0 + approaching * 0.5 - receding * 0.3;
 
-    float intensity = radialFalloff * intensityScale;
-    intensity *= mix(1.35, 0.45, normalizedRadius);
-    intensity *= (0.85 + 0.45 * blueShift);
-    intensity *= (0.8 - 0.35 * redShift);
-    intensity *= dopplerBoost;
+    // Brightness falloff r^-3.5 for stronger center contrast
+    float radialFalloff = pow(radiusRatio, -3.5);
+    radialFalloff *= smoothstep(diskInner * 0.98, diskInner * 1.03, radius);
+    radialFalloff *= exp(-normalizedRadius * 1.1);
 
-    float filament = 0.85 + 0.3 * sin(radius * 3.5 + time * 3.1 + float(order) * 1.9);
+    float intensity = radialFalloff * intensityScale * volumetricFalloff;
+    intensity *= mix(1.5, 0.25, normalizedRadius);  // Peak near photon ring
+    intensity *= dopplerBrightness;
+    intensity *= dopplerBoost * 0.7;  // Reduce overall boost slightly
+
+    // Subtle turbulence filaments
+    float filament = 0.9 + 0.2 * sin(radius * 3.5 + time * 3.1 + float(order) * 1.9);
     vec3 color = baseColor * intensity * filament;
 
-    float haloScale = 0.35 * diskInner * haloScaleMul;
+    // Soft vertical halo for thickness
+    float haloScale = 0.4 * diskInner * haloScaleMul;
     float halo = exp(-pow(hitPos.y / max(haloScale, 1e-3), 2.0));
-    vec3 haloTint = mix(baseColor, redHighlight, 0.35);
-    color += haloTint * halo * 0.2 * haloScaleMul;
+    vec3 haloTint = mix(baseColor, recedeTint, 0.3);
+    color += haloTint * halo * 0.15 * haloScaleMul * volumetricFalloff;
 
     return color;
 }
@@ -183,7 +199,8 @@ float sampleCloudLayers(vec3 hitPos, vec3 viewDir, float layerAttenuation) {
     float bend = pow(radius / diskOuter, 1.5) * lensStrength;
     uv += radialDir * bend;
 
-    float angle = time * spinSpeed;
+    // Slow rotation for cotton-like gaseous swirls
+    float angle = time * spinSpeed * 0.6;  // Slower rotation
     mat2 rot = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
     uv = rot * uv;
 
@@ -192,25 +209,29 @@ float sampleCloudLayers(vec3 hitPos, vec3 viewDir, float layerAttenuation) {
     const int kLayers = 8;
     for (int i = 0; i < kLayers; ++i) {
         float layer = (float(i) / float(kLayers - 1) - 0.5) * layerDepth * layerAttenuation;
-        vec3 noisePos = vec3(uv * noiseScale, layer * 1.4) + vec3(0.0, 0.0, time * 0.12 + float(i) * 0.17);
+
+        // Lower frequency noise for cotton-like appearance (0.6× scale)
+        vec3 noisePos = vec3(uv * noiseScale * 0.6, layer * 1.2) + vec3(0.0, 0.0, time * 0.08 + float(i) * 0.15);
         float n = layeredNoise(noisePos);
-        float density = pow(smoothstep(0.25, 0.85, n), cloudSharpness);
-        float layerFalloff = exp(-layer * layer * 3.5);
-        float radialFalloff = exp(-pow(radialNorm, 1.35) * 3.0);
-        float opacity = density * layerFalloff * radialFalloff * 0.35;
+
+        // Softer density transitions
+        float density = pow(smoothstep(0.2, 0.9, n), cloudSharpness * 0.8);
+        float layerFalloff = exp(-layer * layer * 2.8);
+        float radialFalloff = exp(-pow(radialNorm, 1.2) * 2.5);
+
+        // Reduced modulation intensity (0.25) for semi-transparent gas
+        float opacity = density * layerFalloff * radialFalloff * 0.25;
         if (opacity <= 1e-4) {
             continue;
         }
 
         accumIntensity += (1.0 - accumAlpha) * opacity;
         accumAlpha += opacity * (1.0 / float(kLayers));
-        if (accumAlpha > 0.98) {
+        if (accumAlpha > 0.85) {  // Opacity < 1 so stars peek through
             break;
         }
     }
 
-    float photon = exp(-pow((radius - diskInner * 1.02) / (diskInner * 0.15), 2.0));
-    accumIntensity += photon * 0.4 * layerAttenuation;
     return accumIntensity;
 }
 
@@ -218,9 +239,12 @@ vec3 diskEmission(vec3 hitPos, vec3 dir, float radius, int order) {
     float tempScale = (order > 1) ? 0.8 : 1.0;
     float intensityScale = (order > 1) ? 0.5 : 1.0;
     vec3 base = diskColorCore(hitPos, dir, radius, order, intensityScale, tempScale, 1.0);
+
+    // Cotton-like gaseous texture
     float wisps = sampleCloudLayers(hitPos, dir, 1.0);
-    base *= (1.0 + wisps * 0.4);
-    base += vec3(0.35, 0.18, 0.08) * wisps * 0.12;
+    base *= (1.0 + wisps * 0.4);  // Moderate turbulent variation
+    base += vec3(1.0, 0.424, 0.078) * wisps * 0.15;  // #ff6c14 orange wisps
+
     return base;
 }
 
@@ -228,11 +252,17 @@ vec3 diskFarEmission(vec3 hitPos, vec3 dir, float radius) {
     vec3 liftedHit = hitPos;
     float lift = mix(0.35, 0.9, clamp((radius - diskInner) / (diskOuter - diskInner), 0.0, 1.0));
     liftedHit.y = lift * diskInner;
-    vec3 base = diskColorCore(liftedHit, dir, radius, 2, 0.4, 0.85, 1.6);
-    base = mix(base, vec3(0.72, 0.32, 0.12), 0.35);
+
+    // Far-side arcs: ×0.4 brightness, slightly redder
+    vec3 base = diskColorCore(liftedHit, dir, radius, 2, 0.4, 0.85, 1.4);
+
+    // Tint toward #b12c0e reddish for gravitational redshift
+    base = mix(base, vec3(0.694, 0.173, 0.055), 0.35);
+
     float wisps = sampleCloudLayers(liftedHit, dir, 0.7);
-    base *= (1.0 + wisps * 0.35);
-    base += vec3(0.32, 0.15, 0.07) * wisps * 0.1;
+    base *= (1.0 + wisps * 0.3);
+    base += vec3(0.694, 0.173, 0.055) * wisps * 0.12;  // Reddish wisps
+
     return base;
 }
 
@@ -241,6 +271,64 @@ vec3 backgroundColor(vec3 dir) {
     vec3 dusk = vec3(0.02, 0.025, 0.03);
     vec3 zenith = vec3(0.001, 0.002, 0.003);
     return mix(dusk, zenith, horizon);
+}
+
+// ===== VOLUMETRIC DENSITY FIELD =====
+bool insideDiskVolume(vec3 p) {
+    float radius = length(p.xz);
+    return radius >= diskInner && radius <= diskOuter && abs(p.y) <= layerDepth * 0.5;
+}
+
+float getVolumeDensity(vec3 p) {
+    if (!insideDiskVolume(p)) return 0.0;
+
+    float radius = length(p.xz);
+    float normalizedR = saturate((radius - diskInner) / (diskOuter - diskInner));
+
+    // Radial falloff: denser near inner edge
+    float radialDensity = exp(-normalizedR * 2.0) * (1.0 - normalizedR * 0.5);
+
+    // Vertical falloff: denser at midplane
+    float H = layerDepth * 0.35;
+    float verticalDensity = exp(-abs(p.y) / max(H, 0.01));
+
+    // 3D turbulent noise for cloudy structure
+    vec3 noisePos = p * noiseScale * 0.8 + vec3(0.0, 0.0, time * 0.1);
+    float turbulence = layeredNoise(noisePos);
+
+    // Add swirling motion
+    float angle = atan(p.z, p.x);
+    float swirl = 0.5 + 0.5 * sin(angle * 5.0 + radius * 0.8 - time * spinSpeed * 3.0);
+    turbulence = mix(turbulence, swirl, 0.3);
+
+    float density = radialDensity * verticalDensity * (0.3 + 0.7 * turbulence);
+    density *= smoothstep(diskInner * 0.95, diskInner * 1.05, radius);
+    density *= smoothstep(diskOuter * 1.05, diskOuter * 0.95, radius);
+
+    return saturate(density) * 1.8;
+}
+
+vec3 getVolumeEmission(vec3 p) {
+    float radius = length(p.xz);
+    float normalizedR = saturate((radius - diskInner) / (diskOuter - diskInner));
+
+    // Temperature: hotter near inner rim
+    float temp = exp(-normalizedR * 1.5);
+
+    // Orange-red gradient
+    vec3 innerColor = vec3(1.0, 0.424, 0.078);     // #ff6c14
+    vec3 midColor = vec3(1.0, 0.227, 0.0);         // #ff3a00
+    vec3 outerColor = vec3(0.502, 0.169, 0.043);   // #802b0b
+
+    vec3 emissionColor = mix(outerColor, mix(midColor, innerColor, temp), temp);
+
+    // Doppler shift
+    vec3 tangent = normalize(vec3(-p.z, 0.0, p.x));
+    vec3 toCamera = normalize(-p);
+    float doppler = dot(tangent, toCamera);
+    float dopplerFactor = 1.0 + doppler * 0.25;
+
+    return emissionColor * temp * dopplerFactor * 0.6;
 }
 
 vec3 renderRay(vec3 origin, vec3 dir) {
@@ -253,8 +341,9 @@ vec3 renderRay(vec3 origin, vec3 dir) {
     float photonImpact = sqrt(27.0) * mass;
     float impact = length(cross(origin, dir));
 
-    float signY = pos.y;
-    int hits = 0;
+    // Volumetric parameters
+    const float SIGMA_T = 1.2;  // Extinction coefficient
+    float transmittance = 1.0;
 
     for (int i = 0; i < maxSteps; ++i) {
         float radius = length(pos);
@@ -263,40 +352,45 @@ vec3 renderRay(vec3 origin, vec3 dir) {
             break;
         }
 
+        // GRAVITATIONAL LENSING: Apply acceleration (UNCHANGED)
         vec3 acc = -mass * pos / pow(radius, 3.0);
         float correction = 1.0 + 3.0 * mass / radius;
         acc *= correction;
         dir = normalize(dir + acc * step);
 
+        // VOLUMETRIC SAMPLING: Sample density at current position
+        float density = getVolumeDensity(pos);
+
+        if (density > EPS) {
+            // Beer's law: transmittance decay
+            float extinction = density * SIGMA_T * step;
+            float stepTransmittance = exp(-extinction);
+
+            // Emission from this volume element
+            vec3 emission = getVolumeEmission(pos);
+            color += transmittance * emission * density * step * 3.0;
+
+            // Update transmittance
+            transmittance *= stepTransmittance;
+
+            // Early exit if nearly opaque
+            if (transmittance < 0.01) break;
+        }
+
         prevPos = pos;
         pos += dir * step;
 
-        if ((signY > 0.0 && pos.y <= 0.0) || (signY < 0.0 && pos.y >= 0.0)) {
-            float lerpT = signY / (signY - pos.y);
-            vec3 hit = mix(prevPos, pos, clamp(lerpT, 0.0, 1.0));
-            float radiusHit = length(hit.xz);
-            if (radiusHit >= diskInner && radiusHit <= diskOuter) {
-                hits += 1;
-                color += diskEmission(hit, dir, radiusHit, hits);
-                if (hits == 1) {
-                    color += diskFarEmission(hit, dir, radiusHit);
-                }
-                if (hits >= maxHits) {
-                    break;
-                }
-            }
-        }
-        signY = pos.y;
         step = mix(0.02, stepScale, saturate((radius - horizon) / (diskOuter * 0.5)));
     }
 
-    float photonBand = exp(-pow((impact - photonImpact) / (0.12 * photonImpact), 2.0));
-    photonBand *= smoothstep(0.0, 1.0, 1.0 - minRadius / (3.5 * mass));
-    color += vec3(2.2, 1.6, 1.0) * photonBand;
-    if (hits == 0) {
-        color += backgroundColor(dir) * 0.2;
-        color += sampleEnvironment(dir);
-    }
+    // Very thin photon ring at r ≈ 3M, ×2 intensity, tight bloom (2-3px)
+    float photonBand = exp(-pow((impact - photonImpact) / (0.08 * photonImpact), 2.0));  // Tighter width
+    photonBand *= smoothstep(0.0, 1.0, 1.0 - minRadius / (3.2 * mass));
+    color += vec3(1.0, 0.424, 0.078) * photonBand * 2.0;  // #ff6c14 orange ×2
+
+    // Background contribution with volumetric transmittance
+    vec3 background = backgroundColor(dir) * 0.2 + sampleEnvironment(dir);
+    color += transmittance * background;
 
     return color;
 }

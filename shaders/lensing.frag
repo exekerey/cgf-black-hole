@@ -50,19 +50,14 @@ float maxComponent(vec3 v) {
 }
 
 vec3 toneMapACES(vec3 x) {
-    const mat3 a = mat3(
-        0.59719, 0.07600, 0.02840,
-        0.35458, 0.90834, 0.13383,
-        0.04823, 0.01566, 0.83777
-    );
-    const mat3 b = mat3(
-        1.60475, 0.10208, 0.00327,
-        0.53108, 0.68157, 0.06359,
-        0.16528, 0.19168, 0.77520
-    );
-    vec3 num = a * x;
-    vec3 den = b * x + vec3(1.0);
-    return clamp(num / den, 0.0, 1.0);
+    // Simple Reinhard with color preservation
+    // Avoid washing out the exact hex colors
+    float luminance = dot(x, vec3(0.2126, 0.7152, 0.0722));
+    float mappedLum = luminance / (1.0 + luminance);
+
+    // Preserve color ratios while tone mapping
+    vec3 mapped = x * (mappedLum / max(luminance, 1e-4));
+    return clamp(mapped, 0.0, 1.0);
 }
 
 vec3 rotateAroundYAxis(vec3 dir, float angle) {
@@ -95,23 +90,51 @@ vec3 planckColor(float tNorm) {
     return texture(planckLUT, vec2(u, 0.5)).rgb;
 }
 
-vec3 diskPalette(float radiusNorm) {
-    const vec3 inner0 = vec3(1.0, 0.969, 0.8);
-    const vec3 inner1 = vec3(1.0, 0.922, 0.541);
-    const vec3 mid0 = vec3(1.0, 0.702, 0.278);
-    const vec3 mid1 = vec3(1.0, 0.6, 0.2);
-    const vec3 outer0 = vec3(0.8, 0.357, 0.121);
-    const vec3 outer1 = vec3(0.502, 0.169, 0.043);
-    float t = saturate(radiusNorm);
-    if (t < 0.33) {
-        float local = smoothstep(0.0, 0.33, t);
-        return mix(inner0, inner1, local);
-    } else if (t < 0.7) {
-        float local = smoothstep(0.33, 0.7, t);
-        return mix(mid0, mid1, local);
+// Simple noise function for turbulence
+float hash(vec2 p) {
+    float h = dot(p, vec2(127.1, 311.7));
+    return fract(sin(h) * 43758.5453123);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash(i);
+    float b = hash(i + vec2(1.0, 0.0));
+    float c = hash(i + vec2(0.0, 1.0));
+    float d = hash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float value = 0.0;
+    float amplitude = 0.5;
+    for (int i = 0; i < 4; i++) {
+        value += amplitude * noise(p);
+        p *= 2.0;
+        amplitude *= 0.5;
+    }
+    return value;
+}
+
+vec3 temperatureGradient(float temp) {
+    // BRIGHT BLUE TEST - to verify shaders are applying
+    const vec3 brightBlue = vec3(0.0, 0.5, 1.0);     // Bright cyan-blue
+    const vec3 mediumBlue = vec3(0.0, 0.3, 0.8);    // Medium blue
+    const vec3 darkBlue = vec3(0.0, 0.1, 0.5);      // Dark blue
+    const vec3 veryDarkBlue = vec3(0.0, 0.05, 0.2); // Very dark blue
+
+    float t = saturate(temp);
+
+    if (t > 0.8) {
+        return brightBlue;
+    } else if (t > 0.5) {
+        return mix(mediumBlue, brightBlue, (t - 0.5) / 0.3);
+    } else if (t > 0.2) {
+        return mix(darkBlue, mediumBlue, (t - 0.2) / 0.3);
     } else {
-        float local = smoothstep(0.7, 1.0, t);
-        return mix(outer0, outer1, local);
+        return mix(veryDarkBlue, darkBlue, t / 0.2);
     }
 }
 
@@ -153,61 +176,93 @@ vec3 diskEmission(vec3 pos, vec3 rayDir, float tempBase, int orderIndex) {
     if (profile <= 0.0) {
         return vec3(0.0);
     }
+
     float inner = max(diskBounds.x, 1e-3);
-    float radiusRatio = max(radius / inner, 1.0);
-    float normalizedRadius = saturate((radius - inner) / max(diskBounds.y - inner, 1e-3));
+    float outer = diskBounds.y;
+    float normalizedRadius = saturate((radius - inner) / max(outer - inner, 1e-3));
 
-    float orderTempScale = (orderIndex >= 2) ? 0.85 : 1.0;
-    float temperature = clamp(tempBase * orderTempScale * pow(radiusRatio, -0.75), 2000.0, 20000.0);
-    float tempNorm = saturate((temperature - 2000.0) / 18000.0);
-    vec3 planckSample = planckColor(tempNorm);
-    vec3 palette = diskPalette(normalizedRadius);
-    vec3 base = mix(palette, planckSample, 0.4);
-    float hotMix = smoothstep(0.0, 0.35, 1.0 - normalizedRadius);
-    base = mix(base, vec3(1.0, 0.95, 0.82), hotMix * 0.35);
+    // === 1. RADIAL TEMPERATURE FALLOFF (non-linear) ===
+    // Hot zones occupy small radii but dominate brightness
+    float temperature = pow(1.0 - normalizedRadius, 2.5);
 
+    // === 2. MESSINESS / TURBULENCE ===
+    float angle = atan(pos.z, pos.x);
+
+    // Keplerian angular velocity for scrolling noise
+    float angularVel = sqrt(mass / max(radius * radius * radius, 1e-3));
+
+    // Layer 1: Large-scale swirls
+    vec2 noiseCoord1 = vec2(angle + angularVel * timeSeconds * 0.5, radius * 0.3);
+    float turbulence1 = fbm(noiseCoord1 * 2.0);
+
+    // Layer 2: Fine detail with directional stretch
+    vec2 noiseCoord2 = vec2(angle * 8.0 + angularVel * timeSeconds * 1.2, radius * 1.5);
+    float turbulence2 = fbm(noiseCoord2);
+
+    // Combine turbulence layers
+    float turbulence = mix(turbulence1, turbulence2, 0.4);
+    turbulence = 0.6 + 0.4 * turbulence; // [0.6, 1.0] range
+    turbulence = mix(1.0, turbulence, turbulenceGain);
+
+    // === 3. VELOCITY SHEAR / STREAKS ===
+    // Tangential direction for anisotropic blur
+    vec2 tangent = normalize(vec2(-pos.z, pos.x));
+    float streakNoise = noise(vec2(angle * 10.0 - timeSeconds * 2.0, radius * 2.0));
+    float shearMask = smoothstep(0.2, 0.5, normalizedRadius) * smoothstep(0.95, 0.7, normalizedRadius);
+    float velocityShear = mix(1.0, 0.8 + 0.4 * streakNoise, shearMask);
+
+    // Modulate temperature with turbulence
+    temperature *= turbulence * velocityShear;
+
+    // === COLOR FROM TEMPERATURE ===
+    vec3 baseColor = temperatureGradient(temperature);
+
+    // === DOPPLER BEAMING (relativistic) ===
     vec3 vel = diskVelocity(pos);
     float beta = clamp(length(vel), 0.0, 0.95);
     vec3 velDir = (beta > 1e-5) ? vel / max(beta, 1e-5) : vec3(0.0);
     vec3 viewDir = normalize(-rayDir);
-    float cosA = dot(viewDir, velDir);
+    float cosTheta = dot(viewDir, velDir);
     float gamma = inversesqrt(max(1e-4, 1.0 - beta * beta));
-    float denom = gamma * max(1e-3, 1.0 - beta * cosA);
-    float dopplerBoost = pow(1.0 / denom, 3.0);
+
+    float dopplerDenom = gamma * max(1e-3, 1.0 - beta * cosTheta);
+    float dopplerBoost = pow(1.0 / dopplerDenom, 3.0);
+
+    // Approaching side: brighter
+    float approaching = saturate(cosTheta);
+    float approachBrightness = 1.0 + approaching * 0.7;
+
+    // Receding side: dimmer and redder
+    float receding = saturate(-cosTheta);
+    baseColor = mix(baseColor, vec3(0.467, 0.0, 0.0), receding * 0.3); // Shift to #770000
+    float recedeBrightness = 1.0 - receding * 0.5;
+
+    // === GRAVITATIONAL EFFECTS ===
     float grav = sqrt(max(1e-4, 1.0 - 2.0 * mass / max(radius, inner)));
 
-    float approach = saturate(cosA);
-    float recede = saturate(-cosA);
-    vec3 hotHighlight = vec3(1.0, 0.96, 0.86);
-    vec3 redHighlight = vec3(0.6, 0.24, 0.09);
-    base = mix(base, hotHighlight, approach * 0.4);
-    base = mix(base, redHighlight, recede * 0.55);
-    if (orderIndex >= 2) {
-        base = mix(base, vec3(0.72, 0.31, 0.12), 0.35);
-    }
-
-    float radialFalloff = pow(radiusRatio, -3.0);
-    radialFalloff *= smoothstep(inner * 1.0, inner * 1.05, radius);
-    radialFalloff *= exp(-normalizedRadius * 0.9);
-
+    // === FAR-SIDE DIMMING ===
     float orderDim = 1.0;
     if (orderIndex == 2) {
         orderDim = 0.4;
+        baseColor = mix(baseColor, vec3(0.467, 0.0, 0.0), 0.3);
     } else if (orderIndex > 2) {
-        orderDim = 0.25;
+        orderDim = 0.2;
+        baseColor = mix(baseColor, vec3(0.180, 0.129, 0.216), 0.4);
     }
 
-    float turbulence = 0.8 + 0.2 * sin(radius * 4.2 + timeSeconds * 3.1 + float(orderIndex) * 1.7);
-    turbulence = mix(1.0, turbulence, turbulenceGain);
+    // === RADIAL INTENSITY PROFILE ===
+    // Brightness dominated by inner regions
+    float radialIntensity = pow(1.0 - normalizedRadius, 3.0);
+    radialIntensity *= smoothstep(inner * 0.95, inner * 1.05, radius);
 
-    float intensity = dopplerBoost * grav * profile * radialFalloff * orderDim * turbulence;
-    intensity *= mix(1.3, 0.4, normalizedRadius);
-    intensity *= (0.85 + 0.45 * approach);
-    intensity *= (0.78 - 0.35 * recede);
-    intensity = clamp(intensity, 0.0, 25.0);
+    // === FINAL ASSEMBLY ===
+    float intensity = radialIntensity * dopplerBoost * grav * profile * orderDim;
+    intensity *= approachBrightness * recedeBrightness;
+    intensity *= mix(2.0, 0.1, normalizedRadius); // Hot core dominates
+    intensity = clamp(intensity, 0.0, 15.0);
 
-    vec3 color = base * intensity;
-    return clamp(color, 0.0, 25.0);
+    vec3 color = baseColor * intensity;
+    return clamp(color, 0.0, 15.0);
 }
 
 bool intersectDiskLinear(vec3 a, vec3 b, out vec3 hitPos, out float tHit) {
@@ -386,7 +441,8 @@ vec3 integrateAccurate(vec3 origin, vec3 dir) {
     float photonImpact = sqrt(27.0) * mass;
     float photonBand = exp(-pow((impact - photonImpact) / (0.14 * photonImpact + 1e-4), 2.0));
     photonBand *= smoothstep(0.0, 1.0, 1.0 - minRadius / max(3.3 * mass, 1e-3));
-    diskColor += vec3(2.25, 1.6, 0.95) * photonBand * float(diskHit ? 1 : 0);
+    // Photon ring: bright #db904e with boost
+    diskColor += vec3(0.858, 0.565, 0.306) * photonBand * float(diskHit ? 1 : 0) * 3.5;
 
     if (!diskHit) {
         return (enableBackground == 1) ? env : vec3(0.0);
@@ -480,7 +536,8 @@ vec3 renderFast(vec3 origin, vec3 dir) {
     vec3 diskColor = nearAccum + 0.4 * farAccum + 0.15 * higherAccum;
     float photonBand = exp(-pow((impact - captureB) / (0.16 * captureB + 1e-4), 2.0));
     photonBand *= smoothstep(0.0, 1.0, 1.0 - minRadius / max(3.2 * mass, 1e-3));
-    diskColor += vec3(2.1, 1.5, 0.95) * photonBand;
+    // Photon ring: bright #db904e with boost
+    diskColor += vec3(0.858, 0.565, 0.306) * photonBand * 3.5;
 
     if (absorbed) {
         diskColor = mix(diskColor, vec3(0.0), 0.2);

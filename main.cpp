@@ -109,11 +109,17 @@ struct RenderParams {
     float mass = 1.0f;
     float diskInner = 6.0f;
     float diskOuter = 30.0f;
+    float diskThickness = 1.5f;    // Vertical thickness of cloud volume
     float temp0 = 11000.0f;
     float exposure = 1.35f;
     int maxSteps = 700;
     int maxHits = 3;
     float stepScale = 0.3f;
+    float noiseScale = 0.8f;       // Messy turbulent curves
+    float layerDepth = 3.5f;       // Depth of wispy layers
+    float lensStrength = 0.4f;     // Gravitational distortion
+    float spinSpeed = 0.15f;       // Rotation speed
+    float cloudSharpness = 1.8f;   // Sharp turbulent edges
 };
 
 struct LensingParams {
@@ -157,7 +163,7 @@ struct AaState {
 
 struct AppState {
     OrbitCamera camera{25.0f};
-    RenderMode renderMode = RenderMode::Classic;
+    RenderMode renderMode = RenderMode::Classic;  // Start in Classic mode (shows disk)
     RenderParams classic{};
     LensingParams lens{};
     LensingResources resources{};
@@ -582,6 +588,7 @@ int main() {
 
     ShaderProgram classicProgram;
     ShaderProgram lensingProgram;
+    // Use lensing shader with proper geodesics
     if (!classicProgram.loadFromFiles("shaders/quad.vert", "shaders/blackhole.frag")) {
         std::cerr << "Failed to compile classic shaders" << std::endl;
         glfwDestroyWindow(gWindow);
@@ -711,6 +718,11 @@ int main() {
             classicProgram.setInt("maxSteps", gApp.classic.maxSteps);
             classicProgram.setInt("maxHits", gApp.classic.maxHits);
             classicProgram.setFloat("stepScale", gApp.classic.stepScale);
+            classicProgram.setFloat("noiseScale", gApp.classic.noiseScale);
+            classicProgram.setFloat("layerDepth", gApp.classic.layerDepth);
+            classicProgram.setFloat("lensStrength", gApp.classic.lensStrength);
+            classicProgram.setFloat("spinSpeed", gApp.classic.spinSpeed);
+            classicProgram.setFloat("cloudSharpness", gApp.classic.cloudSharpness);
             classicProgram.setFloat("envRotation", gApp.lensTime * 0.02f);
             classicProgram.setFloat("backgroundBoost", gApp.starfieldEnabled ? gApp.lens.backgroundBoost : 0.0f);
 
