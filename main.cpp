@@ -32,15 +32,6 @@ constexpr float kCameraFovDeg = 50.0f;
 int gFramebufferWidth = kRenderWidth;
 int gFramebufferHeight = kRenderHeight;
 
-struct DeflectionLUT {
-    GLuint texture = 0;
-    float minB = 5.2f;
-    float maxB = 32.0f;
-    int size = 1536;
-};
-
-enum class RenderMode { Classic = 0, Lensing = 1 };
-enum class LensingQuality { Fast = 0, Accurate = 1 };
 enum class AAMode { None = 0, MSAA2 = 1, MSAA4 = 2, SSAA2 = 3 };
 
 constexpr float kSpeedPresets[] = {0.25f, 0.5f, 1.0f, 2.0f};
@@ -122,26 +113,6 @@ struct RenderParams {
     float cloudSharpness = 2.2f;   // Sharper turbulent edges
 };
 
-struct LensingParams {
-    float mass = 1.0f;
-    float diskInner = 6.0f;
-    float diskOuter = 35.0f;
-    float diskThickness = 0.05f;
-    float diskTemperature = 0.6f;
-    float exposure = 1.8f;
-    float backgroundBoost = 1.1f;
-    float turbulence = 0.6f;
-    bool enableDisk = true;
-    bool enableBackground = true;
-    LensingQuality quality = LensingQuality::Accurate;
-};
-
-struct LensingResources {
-    GLuint envTex = 0;
-    GLuint planckTex = 0;
-    DeflectionLUT deflect{};
-};
-
 struct RenderSurface {
     GLuint fbo = 0;
     GLuint color = 0;
@@ -163,18 +134,17 @@ struct AaState {
 
 struct AppState {
     OrbitCamera camera{25.0f};
-    RenderMode renderMode = RenderMode::Classic;  // Start in Classic mode (shows disk)
     RenderParams classic{};
-    LensingParams lens{};
-    LensingResources resources{};
     KeyLatch latch{};
     AaState aa{};
     AAMode aaMode = AAMode::None;
     MenuState menu;
     bool overlayReady = false;
-    float lensTime = 0.0f;
+    float sceneTime = 0.0f;
     float timeScale = 1.0f;
     bool starfieldEnabled = true;
+    float backgroundBoost = 1.1f;
+    GLuint starfieldTex = 0;
     float fps = 0.0f;
 };
 
@@ -290,119 +260,10 @@ GLuint createStarfieldTexture() {
     return tex;
 }
 
-glm::vec3 blackbodyApprox(float kelvin) {
-    float t = kelvin / 1000.0f;
-    glm::vec3 rgb(0.0f);
-    if (t <= 66.0f) {
-        rgb.r = 1.0f;
-        rgb.g = std::clamp(0.390081578769f * std::log(t) - 0.631841443784f, 0.0f, 1.0f);
-    } else {
-        rgb.r = std::clamp(1.29293618606f * std::pow(t - 60.0f, -0.1332047592f), 0.0f, 1.0f);
-        rgb.g = std::clamp(1.12989086089f * std::pow(t - 60.0f, -0.0755148492f), 0.0f, 1.0f);
-    }
-    if (t >= 66.0f) {
-        rgb.b = 1.0f;
-    } else if (t <= 19.0f) {
-        rgb.b = 0.0f;
-    } else {
-        rgb.b = std::clamp(0.54320678911f * std::log(t - 10.0f) - 1.19625408914f, 0.0f, 1.0f);
-    }
-    return glm::pow(glm::max(rgb, glm::vec3(0.0f)), glm::vec3(2.2f));
-}
-
-GLuint createPlanckLUT() {
-    const int width = 256;
-    const int height = 32;
-    std::vector<glm::vec4> data(width * height, glm::vec4(0.0f));
-    for (int x = 0; x < width; ++x) {
-        float tNorm = static_cast<float>(x) / static_cast<float>(width - 1);
-        float temperature = glm::mix(3000.0f, 18000.0f, tNorm);
-        glm::vec3 color = blackbodyApprox(temperature);
-        for (int y = 0; y < height; ++y) {
-            data[y * width + x] = glm::vec4(color, tNorm);
-        }
-    }
-
-    GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, data.data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    return tex;
-}
-
-double closestApproach(double b) {
-    double r = std::max(5.5, b);
-    for (int i = 0; i < 32; ++i) {
-        double f = r * r * r - b * b * r + 2.0 * b * b;
-        double df = 3.0 * r * r - b * b;
-        if (std::abs(df) < 1e-6) {
-            break;
-        }
-        double delta = f / df;
-        r -= delta;
-        if (std::abs(delta) < 1e-6) {
-            break;
-        }
-        r = std::max(r, 2.0001);
-    }
-    return std::max(r, 2.0001);
-}
-
-double integrand(double r, double b) {
-    double term = 1.0 - (b * b * (r - 2.0)) / (r * r * r);
-    term = std::max(term, 1e-10);
-    return b / (r * r * std::sqrt(term));
-}
-
-double integrateDeflection(double b) {
-    const double r0 = closestApproach(b) + 1e-3;
-    const double rMax = 2000.0;
-    const int steps = 4096;
-    const double h = (rMax - r0) / static_cast<double>(steps);
-    double sum = integrand(r0, b) + integrand(rMax, b);
-    for (int i = 1; i < steps; ++i) {
-        double r = r0 + h * static_cast<double>(i);
-        sum += (i % 2 == 0 ? 2.0 : 4.0) * integrand(r, b);
-    }
-    double integral = (h / 3.0) * sum;
-    double deflection = 2.0 * integral - glm::pi<double>();
-    return std::max(deflection, 0.0);
-}
-
-DeflectionLUT createDeflectionLUT() {
-    DeflectionLUT lut{};
-    const int size = lut.size;
-    std::vector<float> values(size, 0.0f);
-    for (int i = 0; i < size; ++i) {
-        double t = static_cast<double>(i) / static_cast<double>(size - 1);
-        double impact = lut.minB + (lut.maxB - lut.minB) * t;
-        values[i] = static_cast<float>(integrateDeflection(impact));
-    }
-    glGenTextures(1, &lut.texture);
-    glBindTexture(GL_TEXTURE_1D, lut.texture);
-    glTexImage1D(GL_TEXTURE_1D, 0, GL_R16F, size, 0, GL_RED, GL_FLOAT, values.data());
-    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    return lut;
-}
-
-void destroyLensingResources(LensingResources& res) {
-    if (res.envTex) {
-        glDeleteTextures(1, &res.envTex);
-        res.envTex = 0;
-    }
-    if (res.planckTex) {
-        glDeleteTextures(1, &res.planckTex);
-        res.planckTex = 0;
-    }
-    if (res.deflect.texture) {
-        glDeleteTextures(1, &res.deflect.texture);
-        res.deflect.texture = 0;
+void destroyStarfield(GLuint& tex) {
+    if (tex) {
+        glDeleteTextures(1, &tex);
+        tex = 0;
     }
 }
 
@@ -640,29 +501,14 @@ int main() {
     glfwSetScrollCallback(gWindow, scrollCallback);
 
     ShaderProgram classicProgram;
-    ShaderProgram lensingProgram;
-    // Use lensing shader with proper geodesics
     if (!classicProgram.loadFromFiles("shaders/quad.vert", "shaders/blackhole.frag")) {
         std::cerr << "Failed to compile classic shaders" << std::endl;
         glfwDestroyWindow(gWindow);
         glfwTerminate();
         return -1;
     }
-    if (!lensingProgram.loadFromFiles("shaders/quad.vert", "shaders/lensing.frag")) {
-        std::cerr << "Failed to compile lensing shaders" << std::endl;
-        glfwDestroyWindow(gWindow);
-        glfwTerminate();
-        return -1;
-    }
-
     classicProgram.use();
     classicProgram.setInt("starfield", 0);
-    glUseProgram(0);
-
-    lensingProgram.use();
-    lensingProgram.setInt("envMap", 0);
-    lensingProgram.setInt("planckLUT", 1);
-    lensingProgram.setInt("deflectLUT", 2);
     glUseProgram(0);
 
     GLuint quadVAO = 0;
@@ -681,9 +527,7 @@ int main() {
         gApp.overlayReady = true;
     }
 
-    gApp.resources.envTex = createStarfieldTexture();
-    gApp.resources.planckTex = createPlanckLUT();
-    gApp.resources.deflect = createDeflectionLUT();
+    gApp.starfieldTex = createStarfieldTexture();
 
     double lastTime = glfwGetTime();
 
@@ -691,7 +535,7 @@ int main() {
         double now = glfwGetTime();
         float dt = static_cast<float>(now - lastTime);
         lastTime = now;
-        gApp.lensTime += dt * gApp.timeScale;
+        gApp.sceneTime += dt * gApp.timeScale;
         if (dt > 1e-4f) {
             float instant = 1.0f / dt;
             gApp.fps = (gApp.fps <= 0.0f) ? instant : glm::mix(gApp.fps, instant, 0.1f);
@@ -701,21 +545,6 @@ int main() {
             glfwSetWindowShouldClose(gWindow, GLFW_TRUE);
         }
 
-        if (gApp.latch.trigger(gWindow, GLFW_KEY_G)) {
-            gApp.renderMode = (gApp.renderMode == RenderMode::Classic) ? RenderMode::Lensing : RenderMode::Classic;
-        }
-        if (gApp.latch.trigger(gWindow, GLFW_KEY_B)) {
-            gApp.lens.enableBackground = !gApp.lens.enableBackground;
-        }
-        if (gApp.latch.trigger(gWindow, GLFW_KEY_D)) {
-            gApp.lens.enableDisk = !gApp.lens.enableDisk;
-        }
-        if (gApp.latch.trigger(gWindow, GLFW_KEY_1)) {
-            gApp.lens.quality = LensingQuality::Fast;
-        }
-        if (gApp.latch.trigger(gWindow, GLFW_KEY_2)) {
-            gApp.lens.quality = LensingQuality::Accurate;
-        }
         if (gApp.latch.trigger(gWindow, GLFW_KEY_H)) {
             gApp.starfieldEnabled = !gApp.starfieldEnabled;
             rebuildMenuIfVisible();
@@ -731,11 +560,7 @@ int main() {
         };
 
         adjustValue(GLFW_KEY_MINUS, GLFW_KEY_EQUAL, 0.6f, 0.4f, 4.0f, gApp.classic.mass);
-        gApp.lens.mass = gApp.classic.mass;
         adjustValue(GLFW_KEY_COMMA, GLFW_KEY_PERIOD, 0.8f, 0.5f, 3.0f, gApp.classic.exposure);
-        gApp.lens.exposure = gApp.classic.exposure;
-        adjustValue(GLFW_KEY_LEFT_BRACKET, GLFW_KEY_RIGHT_BRACKET, 0.7f, 0.0f, 1.0f, gApp.lens.diskTemperature);
-        adjustValue(GLFW_KEY_SEMICOLON, GLFW_KEY_APOSTROPHE, 0.7f, 0.0f, 1.0f, gApp.lens.turbulence);
         float beforeSpeed = gApp.timeScale;
         adjustValue(GLFW_KEY_9, GLFW_KEY_0, 0.8f, 0.1f, 4.0f, gApp.timeScale);
         if (std::fabs(beforeSpeed - gApp.timeScale) > 1e-4f) {
@@ -754,72 +579,33 @@ int main() {
         const glm::vec3 camPos = gApp.camera.position();
         const glm::vec3 forward = gApp.camera.forward();
         const glm::mat3 camBasis = computeCameraBasis(forward);
-        const float tanHalfFov = std::tan(glm::radians(kCameraFovDeg * 0.5f));
 
-        if (gApp.renderMode == RenderMode::Classic) {
-            classicProgram.use();
-            classicProgram.setVec2("resolution", glm::vec2(static_cast<float>(targetWidth), static_cast<float>(targetHeight)));
-            classicProgram.setVec3("camPos", camPos);
-            classicProgram.setMat3("camBasis", camBasis);
-            classicProgram.setFloat("fovY", kCameraFovDeg);
-            classicProgram.setFloat("mass", gApp.classic.mass);
-            classicProgram.setFloat("diskInner", gApp.classic.diskInner);
-            classicProgram.setFloat("diskOuter", gApp.classic.diskOuter);
-            classicProgram.setFloat("temp0", gApp.classic.temp0);
-            classicProgram.setFloat("exposure", gApp.classic.exposure);
-            classicProgram.setFloat("time", gApp.lensTime * 0.25f);
-            classicProgram.setInt("maxSteps", gApp.classic.maxSteps);
-            classicProgram.setInt("maxHits", gApp.classic.maxHits);
-            classicProgram.setFloat("stepScale", gApp.classic.stepScale);
-            classicProgram.setFloat("noiseScale", gApp.classic.noiseScale);
-            classicProgram.setFloat("layerDepth", gApp.classic.layerDepth);
-            classicProgram.setFloat("lensStrength", gApp.classic.lensStrength);
-            classicProgram.setFloat("spinSpeed", gApp.classic.spinSpeed);
-            classicProgram.setFloat("cloudSharpness", gApp.classic.cloudSharpness);
-            classicProgram.setFloat("envRotation", gApp.lensTime * 0.02f);
-            classicProgram.setFloat("backgroundBoost", gApp.starfieldEnabled ? gApp.lens.backgroundBoost : 0.0f);
+        classicProgram.use();
+        classicProgram.setVec2("resolution", glm::vec2(static_cast<float>(targetWidth), static_cast<float>(targetHeight)));
+        classicProgram.setVec3("camPos", camPos);
+        classicProgram.setMat3("camBasis", camBasis);
+        classicProgram.setFloat("fovY", kCameraFovDeg);
+        classicProgram.setFloat("mass", gApp.classic.mass);
+        classicProgram.setFloat("diskInner", gApp.classic.diskInner);
+        classicProgram.setFloat("diskOuter", gApp.classic.diskOuter);
+        classicProgram.setFloat("temp0", gApp.classic.temp0);
+        classicProgram.setFloat("exposure", gApp.classic.exposure);
+        classicProgram.setFloat("time", gApp.sceneTime * 0.25f);
+        classicProgram.setInt("maxSteps", gApp.classic.maxSteps);
+        classicProgram.setInt("maxHits", gApp.classic.maxHits);
+        classicProgram.setFloat("stepScale", gApp.classic.stepScale);
+        classicProgram.setFloat("noiseScale", gApp.classic.noiseScale);
+        classicProgram.setFloat("layerDepth", gApp.classic.layerDepth);
+        classicProgram.setFloat("lensStrength", gApp.classic.lensStrength);
+        classicProgram.setFloat("spinSpeed", gApp.classic.spinSpeed);
+        classicProgram.setFloat("cloudSharpness", gApp.classic.cloudSharpness);
+        classicProgram.setFloat("envRotation", gApp.sceneTime * 0.02f);
+        classicProgram.setFloat("backgroundBoost", gApp.starfieldEnabled ? gApp.backgroundBoost : 0.0f);
 
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, gApp.resources.envTex);
-            glBindVertexArray(quadVAO);
-            glDrawArrays(GL_TRIANGLES, 0, 6);
-        } else {
-            lensingProgram.use();
-            lensingProgram.setVec2("resolution", glm::vec2(static_cast<float>(targetWidth), static_cast<float>(targetHeight)));
-            lensingProgram.setVec3("camPos", camPos);
-            lensingProgram.setMat3("camBasis", camBasis);
-            lensingProgram.setFloat("tanHalfFov", tanHalfFov);
-            lensingProgram.setFloat("timeSeconds", gApp.lensTime);
-            lensingProgram.setFloat("mass", gApp.lens.mass);
-            glm::vec2 diskBounds = glm::vec2(gApp.lens.diskInner, gApp.lens.diskOuter) * gApp.lens.mass;
-            lensingProgram.setVec2("diskBounds", diskBounds);
-            float diskTempKelvin = glm::mix(4000.0f, 14000.0f, gApp.lens.diskTemperature);
-            lensingProgram.setFloat("diskTempScale", diskTempKelvin);
-            lensingProgram.setFloat("exposure", gApp.lens.exposure);
-            lensingProgram.setInt("qualityMode", static_cast<int>(gApp.lens.quality));
-            lensingProgram.setFloat("deflectMin", gApp.resources.deflect.minB);
-            lensingProgram.setFloat("deflectMax", gApp.resources.deflect.maxB);
-            lensingProgram.setVec2("jitter", glm::vec2(0.0f));
-            lensingProgram.setFloat("envRotation", gApp.lensTime * 0.02f);
-            lensingProgram.setInt("enableDisk", gApp.lens.enableDisk ? 1 : 0);
-            int bgFlag = (gApp.lens.enableBackground && gApp.starfieldEnabled) ? 1 : 0;
-            lensingProgram.setInt("enableBackground", bgFlag);
-            lensingProgram.setFloat("diskThickness", gApp.lens.diskThickness * gApp.lens.mass);
-            lensingProgram.setFloat("horizonRadius", 2.0f * gApp.lens.mass);
-            lensingProgram.setFloat("photonRadius", 3.0f * gApp.lens.mass);
-            lensingProgram.setFloat("cameraRadius", glm::length(camPos));
-            lensingProgram.setFloat("backgroundBoost", bgFlag ? gApp.lens.backgroundBoost : 0.0f);
-            lensingProgram.setFloat("turbulenceGain", gApp.lens.turbulence);
-
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, gApp.resources.envTex);
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, gApp.resources.planckTex);
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_1D, gApp.resources.deflect.texture);
-            glBindVertexArray(quadVAO);
-            glDrawArrays(GL_TRIANGLES, 0, 6);
-        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, gApp.starfieldTex);
+        glBindVertexArray(quadVAO);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
 
         if (gApp.aa.samples > 1) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, gApp.aa.msaa.fbo);
@@ -841,7 +627,6 @@ int main() {
             char buffer[64];
             std::snprintf(buffer, sizeof(buffer), "FPS: %.1f", gApp.fps);
             hudLines.emplace_back(buffer);
-            hudLines.emplace_back(std::string("Mode: ") + (gApp.renderMode == RenderMode::Classic ? "Classic" : "Lensing"));
             hudLines.emplace_back(std::string("AA: ") + aaModeLabel(gApp.aaMode));
             std::snprintf(buffer, sizeof(buffer), "Speed: %.2fx (9/0)", gApp.timeScale);
             hudLines.emplace_back(buffer);
@@ -862,7 +647,7 @@ int main() {
         glfwPollEvents();
     }
 
-    destroyLensingResources(gApp.resources);
+    destroyStarfield(gApp.starfieldTex);
     destroySurface(gApp.aa.msaa);
     destroySurface(gApp.aa.resolve);
     destroyOverlayRendering();
