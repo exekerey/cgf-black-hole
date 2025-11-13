@@ -1,5 +1,5 @@
 ## Interstellar Black Hole
-
+<img width="1910" height="1049" alt="Pasted image 20251112212741" src="https://github.com/user-attachments/assets/593959c6-07e4-422e-b5e3-ad95b5f92654" />
 This project renders the original Interstellar-style accretion disk backed by a procedural starfield environment.
 
 ### Controls
